@@ -32,8 +32,7 @@ runs:
                --target "${{ inputs.target }}" \
                --baserev "${{ inputs.baserev }}" \
                --upstream "${{ inputs.upstream }}" \
-               --pr "${{ github.repository }}/${{ github.event.pull_request.number }}" \
-
+               --pr "${{ github.repository }}/${{ github.event.pull_request.number }}"
       shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}

@@ -64,7 +64,7 @@ die_switch = None
 
 def die(s):
     print(f'\n\033[91mERROR: {s}\033[0m', file=sys.stdout)
-    print(f'\nMore information about the process can ben found in: '
+    print(f'\nMore information about the process can be found in:'
           f'\nOverall guide to PRs:'
           f'\nhttps://nordicsemi.atlassian.net/wiki/spaces/NCS/pages/108201225/Pull+Requests'
           f'\nCherry-picking commits:'
@@ -364,7 +364,7 @@ def check_commit(urepo, target, sha, merge):
 
     elif tag == 'noup':
         stdout('noup')
-        # The SHA to replay is the noup commmit's
+        # The SHA to replay is the noup commit's
         usha = sha
 
     # Skip cherry-picking if a merge has been found
@@ -412,7 +412,7 @@ def check_commit(urepo, target, sha, merge):
     if diff:
         die(f'SHA {sha} non-empty diff between fork and upstream. This likely '
             f'means that you modified an upstream commit when cherry-picking, '
-            f'or an existing commit when reverting it.'
+            f'or an existing commit when reverting it. '
             f'This is not allowed. Full diff:\n{diff}')
 
     return False
