@@ -454,7 +454,7 @@ def main():
     stdout(f'baserev: {baserev}')
     stdout(f'headrev: {headrev}')
     revs = runc_out(f'git -C {target} rev-list --first-parent {baserev}..{headrev}')
-    revs = revs.split('\n')
+    revs = revs.splitlines()
     revs.reverse()
     stdout(f'{len(revs)} commits found with rev-list')
 
