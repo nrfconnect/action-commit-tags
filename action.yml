@@ -12,6 +12,7 @@ inputs:
     default: 'none'
   github-token:
     description: 'The token to authenticate with'
+    default: ${{ github.token }}
   args:
     description: 'additional arguments'
 
