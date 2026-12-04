@@ -12,6 +12,7 @@ inputs:
     default: 'none'
   github-token:
     description: 'The token to authenticate with'
+    default: ${{ github.token }}
   args:
     description: 'additional arguments'
 
@@ -31,8 +32,7 @@ runs:
                --target "${{ inputs.target }}" \
                --baserev "${{ inputs.baserev }}" \
                --upstream "${{ inputs.upstream }}" \
-               --pr "${{ github.repository }}/${{ github.event.pull_request.number }}" \
-
+               --pr "${{ github.repository }}/${{ github.event.pull_request.number }}"
       shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}

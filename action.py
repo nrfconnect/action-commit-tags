@@ -64,7 +64,7 @@ die_switch = None
 
 def die(s):
     print(f'\n\033[91mERROR: {s}\033[0m', file=sys.stdout)
-    print(f'\nMore information about the process can ben found in: '
+    print(f'\nMore information about the process can be found in:'
           f'\nOverall guide to PRs:'
           f'\nhttps://nordicsemi.atlassian.net/wiki/spaces/NCS/pages/108201225/Pull+Requests'
           f'\nCherry-picking commits:'
@@ -104,7 +104,7 @@ def parse_args():
     stdout(f'target: {ARGS.target} baserev: {ARGS.baserev}')
     stdout(f'pr: {ARGS.pr} upstream: {ARGS.upstream}')
 
-    if ARGS.target == 'none':
+    if ARGS.target == Path('none'):
         die('--target is required')
 
     if ARGS.upstream == 'none':
@@ -184,12 +184,14 @@ def fetch_pr(repo, prn, target):
     if pr.draft:
         die(f'PR #{prn} is a draft PR, please mark it as ready')
 
-    revs = dict()
+    revs = {}
     for rev in pr.get_reviews():
-        revs[rev.user.login] = rev.state
-    for k,v in revs.items():
-        if "CHANGES_REQUESTED" in v:
-            die(f'PR #{prn} has requested changes, please resolve those')
+        if rev.state not in ('APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'):
+            continue
+        reviewer = rev.user.login if rev.user else rev.id
+        revs[reviewer] = rev.state
+    if 'CHANGES_REQUESTED' in revs.values():
+        die(f'PR #{prn} has requested changes, please resolve those')
 
     shas = [c.sha for c in pr.get_commits()]
     ref = f'nrf/pull/{prn}'
@@ -212,6 +214,13 @@ def get_commit_msg(target, sha):
 
     return title, body
 
+@functools.cache
+def get_patch_id(target, sha):
+    patch = runc_out(['git', '-C', str(target), 'diff-tree', '--root',
+                      '--no-commit-id', '--binary', '-p', sha])
+    out = runc_out(['git', 'patch-id', '--stable'], input=patch)
+    return out.split()[0] if out else None
+
 def range_diff(target, s1, s2, stat=False):
     # Compare commit ranges (sha^! is a range for sha itself)
     stats = ' --stat' if stat else ''
@@ -225,8 +234,9 @@ def get_commit_diff(target, sha):
     return diff
 
 def try_switch_back(target):
+    # Use checkout instead of switch so returning to a detached HEAD succeeds.
     try:
-        _ = runc_out(f'git -C {target} switch -', exit_on_cpe=False,
+        _ = runc_out(f'git -C {target} checkout -', exit_on_cpe=False,
                      suppress_stderr=True)
     except subprocess.CalledProcessError as e:
         pass
@@ -253,6 +263,24 @@ def select_upstream_sha(target, shas):
                    f'{", ".join(contains.split())}')
 
     return usha
+
+def select_fromlist_sha(target, sha, downstream_title, shas):
+    # Match by exact commit title after stripping the sauce tag. If multiple
+    # commits in the upstream PR share the same title, narrow candidates by
+    # patch identity.
+    matches = [candidate for candidate in shas
+               if get_commit_msg(target, candidate)[0] == downstream_title]
+    if len(matches) <= 1:
+        return matches
+
+    pid = get_patch_id(target, sha)
+    if pid is not None:
+        pid_matches = [candidate for candidate in matches
+                       if get_patch_id(target, candidate) == pid]
+        if pid_matches:
+            return pid_matches
+
+    return matches
 
 def check_commit(urepo, target, sha, merge):
     stdout(f'--- Checking commit {sha}')
@@ -303,18 +331,16 @@ def check_commit(urepo, target, sha, merge):
         # Check and Fetch the upstream Pull Request
         ref, shas = fetch_pr(urepo, int(upr), target)
 
-        # Match a commit
-        usha = None
-        for s in shas:
-            t, b = get_commit_msg(target, s)
-            # Match the upstream commit title with the downstream one
-            if t in title:
-                stdout(f'fromlist: Matched upstream PR commit {s}')
-                usha = s
-                break
+        downstream_title = title[m.end():]
+        matches = select_fromlist_sha(target, sha, downstream_title, shas)
+        if not matches:
+            die(f'{sha}: unable to match any commit from upstream PR #{upr}')
+        if len(matches) > 1:
+            die(f'{sha}: multiple commits in upstream PR #{upr} match title '
+                f'"{downstream_title}": {matches}')
 
-        if not usha:
-                die(f'{sha}: unable to match any commit from upstream PR #{upr}')
+        usha = matches[0]
+        stdout(f'fromlist: Matched upstream PR commit {usha}')
 
     elif tag == 'fromtree':
         regex = r'^\(cherry picked from commit \b([a-f0-9]{40})\b\)'
@@ -338,7 +364,7 @@ def check_commit(urepo, target, sha, merge):
 
     elif tag == 'noup':
         stdout('noup')
-        # The SHA to replay is the noup commmit's
+        # The SHA to replay is the noup commit's
         usha = sha
 
     # Skip cherry-picking if a merge has been found
@@ -386,7 +412,7 @@ def check_commit(urepo, target, sha, merge):
     if diff:
         die(f'SHA {sha} non-empty diff between fork and upstream. This likely '
             f'means that you modified an upstream commit when cherry-picking, '
-            f'or an existing commit when reverting it.'
+            f'or an existing commit when reverting it. '
             f'This is not allowed. Full diff:\n{diff}')
 
     return False
@@ -428,16 +454,13 @@ def main():
     stdout(f'baserev: {baserev}')
     stdout(f'headrev: {headrev}')
     revs = runc_out(f'git -C {target} rev-list --first-parent {baserev}..{headrev}')
-    revs = revs.split('\n')
+    revs = revs.splitlines()
     revs.reverse()
     stdout(f'{len(revs)} commits found with rev-list')
 
-    # Prepare a replay branch
+    # Prepare and switch to a replay branch
     replay = f'nrf/replay/{prn}'
-    # Create the replay branch
-    runc(f'git -C {target} branch -f {replay} {baserev}')
-    # Switch to it
-    runc(f'git -C {target} switch {replay}')
+    runc(f'git -C {target} switch -C {replay} {baserev}')
     die_switch = target
 
     merge = False
