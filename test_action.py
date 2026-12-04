@@ -26,14 +26,19 @@ class FakeRepo:
         return self._pulls[prn]
 
 
-def fake_pull(shas):
+def fake_pull(shas, reviews=()):
     return SimpleNamespace(
         is_merged=lambda: False,
         state='open',
         draft=False,
-        get_reviews=lambda: [],
+        get_reviews=lambda: list(reviews),
         get_commits=lambda: [SimpleNamespace(sha=sha) for sha in shas],
     )
+
+
+def fake_review(login, state, rev_id=1):
+    user = SimpleNamespace(login=login) if login is not None else None
+    return SimpleNamespace(id=rev_id, user=user, state=state)
 
 
 def git(cwd, *args):
@@ -288,3 +293,28 @@ def test_fromlist_tampered(fromlist_world, capsys):
                              tamper_file='a')
     code, out = run_check(fromlist_world, ds, capsys)
     assert code == 1 and 'non-empty diff' in out
+
+
+@pytest.mark.parametrize('reviews, blocked', [
+    ([('alice', 'CHANGES_REQUESTED'), ('alice', 'COMMENTED')], True),
+    ([('alice', 'CHANGES_REQUESTED'), ('alice', 'APPROVED')], False),
+    ([('alice', 'DISMISSED')], False),
+    ([(None, 'CHANGES_REQUESTED')], True),
+    ([(None, 'COMMENTED')], False),
+])
+def test_fetch_pr_reviews(monkeypatch, capsys, reviews, blocked):
+    monkeypatch.setattr(action, 'runc', lambda cmd, **kw: None)
+    pr = fake_pull(
+        [],
+        [fake_review(login, state, rev_id)
+         for rev_id, (login, state) in enumerate(reviews)],
+    )
+    repo = FakeRepo('url', {1: pr})
+
+    if blocked:
+        with pytest.raises(SystemExit) as exc:
+            action.fetch_pr(repo, 1, '/t')
+        assert exc.value.code == 1
+        assert 'requested changes' in capsys.readouterr().out
+    else:
+        assert action.fetch_pr(repo, 1, '/t') == ('nrf/pull/1', [])

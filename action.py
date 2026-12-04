@@ -184,12 +184,14 @@ def fetch_pr(repo, prn, target):
     if pr.draft:
         die(f'PR #{prn} is a draft PR, please mark it as ready')
 
-    revs = dict()
+    revs = {}
     for rev in pr.get_reviews():
-        revs[rev.user.login] = rev.state
-    for k,v in revs.items():
-        if "CHANGES_REQUESTED" in v:
-            die(f'PR #{prn} has requested changes, please resolve those')
+        if rev.state not in ('APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'):
+            continue
+        reviewer = rev.user.login if rev.user else rev.id
+        revs[reviewer] = rev.state
+    if 'CHANGES_REQUESTED' in revs.values():
+        die(f'PR #{prn} has requested changes, please resolve those')
 
     shas = [c.sha for c in pr.get_commits()]
     ref = f'nrf/pull/{prn}'
