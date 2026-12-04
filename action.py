@@ -212,6 +212,13 @@ def get_commit_msg(target, sha):
 
     return title, body
 
+@functools.cache
+def get_patch_id(target, sha):
+    patch = runc_out(['git', '-C', str(target), 'diff-tree', '--root',
+                      '--no-commit-id', '--binary', '-p', sha])
+    out = runc_out(['git', 'patch-id', '--stable'], input=patch)
+    return out.split()[0] if out else None
+
 def range_diff(target, s1, s2, stat=False):
     # Compare commit ranges (sha^! is a range for sha itself)
     stats = ' --stat' if stat else ''
@@ -253,6 +260,24 @@ def select_upstream_sha(target, shas):
                    f'{", ".join(contains.split())}')
 
     return usha
+
+def select_fromlist_sha(target, sha, downstream_title, shas):
+    # Match by exact commit title after stripping the sauce tag. If multiple
+    # commits in the upstream PR share the same title, narrow candidates by
+    # patch identity.
+    matches = [candidate for candidate in shas
+               if get_commit_msg(target, candidate)[0] == downstream_title]
+    if len(matches) <= 1:
+        return matches
+
+    pid = get_patch_id(target, sha)
+    if pid is not None:
+        pid_matches = [candidate for candidate in matches
+                       if get_patch_id(target, candidate) == pid]
+        if pid_matches:
+            return pid_matches
+
+    return matches
 
 def check_commit(urepo, target, sha, merge):
     stdout(f'--- Checking commit {sha}')
@@ -303,18 +328,16 @@ def check_commit(urepo, target, sha, merge):
         # Check and Fetch the upstream Pull Request
         ref, shas = fetch_pr(urepo, int(upr), target)
 
-        # Match a commit
-        usha = None
-        for s in shas:
-            t, b = get_commit_msg(target, s)
-            # Match the upstream commit title with the downstream one
-            if t in title:
-                stdout(f'fromlist: Matched upstream PR commit {s}')
-                usha = s
-                break
+        downstream_title = title[m.end():]
+        matches = select_fromlist_sha(target, sha, downstream_title, shas)
+        if not matches:
+            die(f'{sha}: unable to match any commit from upstream PR #{upr}')
+        if len(matches) > 1:
+            die(f'{sha}: multiple commits in upstream PR #{upr} match title '
+                f'"{downstream_title}": {matches}')
 
-        if not usha:
-                die(f'{sha}: unable to match any commit from upstream PR #{upr}')
+        usha = matches[0]
+        stdout(f'fromlist: Matched upstream PR commit {usha}')
 
     elif tag == 'fromtree':
         regex = r'^\(cherry picked from commit \b([a-f0-9]{40})\b\)'

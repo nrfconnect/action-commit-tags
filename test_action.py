@@ -18,8 +18,22 @@ DEADBEEF = 'deadbeef' * 5
 
 class FakeRepo:
     # Hashable stand-in for a github.Repository.Repository
-    def __init__(self, clone_url):
+    def __init__(self, clone_url, pulls=None):
         self.clone_url = clone_url
+        self._pulls = pulls or {}
+
+    def get_pull(self, prn):
+        return self._pulls[prn]
+
+
+def fake_pull(shas):
+    return SimpleNamespace(
+        is_merged=lambda: False,
+        state='open',
+        draft=False,
+        get_reviews=lambda: [],
+        get_commits=lambda: [SimpleNamespace(sha=sha) for sha in shas],
+    )
 
 
 def git(cwd, *args):
@@ -45,7 +59,9 @@ def env(monkeypatch):
         monkeypatch.setenv(f'GIT_COMMITTER_{k}', v)
     monkeypatch.setattr(action, 'ARGS', Namespace(quiet_subprocesses=True))
     action.fetch_branches.cache_clear()
+    action.fetch_pr.cache_clear()
     action.get_commit_msg.cache_clear()
+    action.get_patch_id.cache_clear()
 
 
 @pytest.fixture
@@ -164,3 +180,111 @@ def test_check_commit_not_upstream(world, capsys, ref):
                                     else getattr(w, ref)])
     code, out = run_check(w, sha, capsys)
     assert code == 1 and 'is contained in an upstream branch' in out
+
+
+@pytest.fixture
+def fromlist_world(tmp_path):
+    # An upstream PR containing substring-related titles, a title matching the
+    # tag word, and two distinct commits sharing the same title.
+    prn = 10
+    up = tmp_path / 'upstream'
+    up.mkdir()
+    git(up, 'init', '-q', '-b', 'main')
+    base = write_commit(up, 'shared', '1\n2\n3\n4\n', 'base')
+
+    git(up, 'switch', '-q', '-c', f'pr-{prn}', base)
+    commits = {
+        'tagword': write_commit(up, 't', 't\n', 'fromlist'),
+        'short': write_commit(up, 'a', 'a\n', 'feat'),
+        'superset': write_commit(up, 'b', 'b\n', 'prefix: feat suffix'),
+        'dup1': write_commit(up, 'shared', '5\n', 'dup'),
+        'dup2': write_commit(up, 'd', 'd\n', 'dup'),
+    }
+    up_shas = list(commits.values())
+    git(up, 'update-ref', f'refs/pull/{prn}/head', up_shas[-1])
+    git(up, 'switch', '-q', 'main')
+
+    fork = tmp_path / 'fork'
+    subprocess.run(['git', 'clone', '-q', str(up), str(fork)], check=True)
+    git(fork, 'fetch', '-q', str(up), f'refs/pull/{prn}/head:tmp-pr')
+    git(fork, 'switch', '-q', '-C', 'pr', base)
+    git(fork, 'switch', '-q', '-C', 'replay', base)
+
+    return SimpleNamespace(
+        urepo=FakeRepo(str(up), {prn: fake_pull(up_shas)}),
+        fork=fork, base=base, prn=prn, commits=commits, up_shas=up_shas)
+
+
+def add_fromlist_commit(fromlist_world, pick, title=None, tamper_file=None):
+    # Cherry-pick an upstream PR commit onto the fork's pr branch with a
+    # [nrf fromlist] title and Upstream PR # trailer, then return to replay.
+    fork = fromlist_world.fork
+    git(fork, 'switch', '-q', 'pr')
+    git(fork, 'cherry-pick', pick)
+    if title is None:
+        title = git(fork, 'log', '-1', '--format=%s')
+    msg = f'[nrf fromlist] {title}\n\nUpstream PR #: {fromlist_world.prn}\n'
+    if tamper_file:
+        with open(os.path.join(fork, tamper_file), 'a') as fh:
+            fh.write('tampered\n')
+        git(fork, 'add', tamper_file)
+    subprocess.run(['git', '-C', str(fork), 'commit', '-q', '--amend',
+                    '-F', '-'], input=msg, text=True, check=True)
+    sha = git(fork, 'rev-parse', 'HEAD')
+    git(fork, 'switch', '-q', 'replay')
+    return sha
+
+
+@pytest.mark.parametrize('pick, title, tamper_file, expected', [
+    ('short', None, None, ['short']),
+    ('superset', None, None, ['superset']),
+    ('short', 'feat extra', None, []),
+    ('short', 'fea', None, []),
+    ('dup1', None, None, ['dup1']),
+    ('dup2', None, None, ['dup2']),
+    ('dup1', None, 'shared', ['dup1', 'dup2']),
+])
+def test_select_fromlist_sha(fromlist_world, pick, title, tamper_file,
+                             expected):
+    ds = add_fromlist_commit(fromlist_world, fromlist_world.commits[pick],
+                             title=title, tamper_file=tamper_file)
+    ds_title = title or git(fromlist_world.fork, 'log', '-1', '--format=%s',
+                            fromlist_world.commits[pick])
+    matches = action.select_fromlist_sha(fromlist_world.fork, ds, ds_title,
+                                         fromlist_world.up_shas)
+    assert matches == [fromlist_world.commits[name] for name in expected]
+
+
+def test_fromlist_clean_series(fromlist_world, capsys):
+    # Sequential replay of commits with substring-related and duplicate titles,
+    # while an upstream commit titled "fromlist" is also present in the PR.
+    order = ['short', 'superset', 'dup1', 'dup2']
+    ds_shas = [add_fromlist_commit(fromlist_world, fromlist_world.commits[name])
+               for name in order]
+
+    for ds, key in zip(ds_shas, order):
+        assert action.check_commit(fromlist_world.urepo, fromlist_world.fork,
+                                   ds, False) is False
+        out = capsys.readouterr().out
+        assert f'Matched upstream PR commit {fromlist_world.commits[key]}' in out
+
+
+def test_fromlist_unmatched_title(fromlist_world, capsys):
+    ds = add_fromlist_commit(fromlist_world, fromlist_world.commits['short'],
+                             title='feat extra')
+    code, out = run_check(fromlist_world, ds, capsys)
+    assert code == 1 and f'unable to match any commit from upstream PR #{fromlist_world.prn}' in out
+
+
+def test_fromlist_ambiguous_duplicate(fromlist_world, capsys):
+    ds = add_fromlist_commit(fromlist_world, fromlist_world.commits['dup1'],
+                             tamper_file='shared')
+    code, out = run_check(fromlist_world, ds, capsys)
+    assert code == 1 and f'multiple commits in upstream PR #{fromlist_world.prn} match title' in out
+
+
+def test_fromlist_tampered(fromlist_world, capsys):
+    ds = add_fromlist_commit(fromlist_world, fromlist_world.commits['short'],
+                             tamper_file='a')
+    code, out = run_check(fromlist_world, ds, capsys)
+    assert code == 1 and 'non-empty diff' in out
