@@ -104,7 +104,7 @@ def parse_args():
     stdout(f'target: {ARGS.target} baserev: {ARGS.baserev}')
     stdout(f'pr: {ARGS.pr} upstream: {ARGS.upstream}')
 
-    if ARGS.target == 'none':
+    if ARGS.target == Path('none'):
         die('--target is required')
 
     if ARGS.upstream == 'none':
