@@ -234,8 +234,9 @@ def get_commit_diff(target, sha):
     return diff
 
 def try_switch_back(target):
+    # Use checkout instead of switch so returning to a detached HEAD succeeds.
     try:
-        _ = runc_out(f'git -C {target} switch -', exit_on_cpe=False,
+        _ = runc_out(f'git -C {target} checkout -', exit_on_cpe=False,
                      suppress_stderr=True)
     except subprocess.CalledProcessError as e:
         pass
@@ -457,12 +458,9 @@ def main():
     revs.reverse()
     stdout(f'{len(revs)} commits found with rev-list')
 
-    # Prepare a replay branch
+    # Prepare and switch to a replay branch
     replay = f'nrf/replay/{prn}'
-    # Create the replay branch
-    runc(f'git -C {target} branch -f {replay} {baserev}')
-    # Switch to it
-    runc(f'git -C {target} switch {replay}')
+    runc(f'git -C {target} switch -C {replay} {baserev}')
     die_switch = target
 
     merge = False

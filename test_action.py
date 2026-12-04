@@ -318,3 +318,22 @@ def test_fetch_pr_reviews(monkeypatch, capsys, reviews, blocked):
         assert 'requested changes' in capsys.readouterr().out
     else:
         assert action.fetch_pr(repo, 1, '/t') == ('nrf/pull/1', [])
+
+
+@pytest.mark.parametrize('detached', [False, True])
+def test_try_switch_back(tmp_path, detached):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    git(repo, 'init', '-q', '-b', 'main')
+    c1 = write_commit(repo, 'f', '1\n', 'c1')
+    c2 = write_commit(repo, 'f', '2\n', 'c2')
+
+    if detached:
+        git(repo, 'checkout', '-q', '--detach', c2)
+    git(repo, 'switch', '-q', '-C', 'nrf/replay/1', c1)
+
+    action.try_switch_back(repo)
+
+    assert git(repo, 'rev-parse', 'HEAD') == c2
+    expected_branch = '' if detached else 'main'
+    assert git(repo, 'branch', '--show-current') == expected_branch
